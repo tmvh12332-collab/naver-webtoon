@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "네이버 웹툰 이어보기 & 읽기 도우미",
+  "version": "0.1.0",
+  "description": "네이버 웹툰 이어보기와 읽기 편의 기능을 제공하는 개인용 확장 프로그램",
+  "permissions": [
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://comic.naver.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://comic.naver.com/*"
+      ],
+      "js": [
+        "src/content/reader-controls.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://comic.naver.com/webtoon/detail*"
+      ],
+      "js": [
+        "src/content/episode-tracker.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "action": {
+    "default_title": "네이버 웹툰 도우미 열기"
+  },
+  "side_panel": {
+    "default_path": "src/sidepanel/index.html"
+  }
+}

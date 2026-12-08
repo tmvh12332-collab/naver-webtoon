@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>네이버 웹툰 도우미</title>
+    <link rel="stylesheet" href="sidepanel.css">
+  </head>
+  <body>
+    <main class="panel">
+      <p class="eyebrow">NAVER WEBTOON</p>
+      <h1>이어보기 &amp; 읽기 도우미</h1>
+      <section class="reader-tools" aria-labelledby="reader-tools-heading">
+        <h2 id="reader-tools-heading">읽기 도구</h2>
+        <div class="control-grid">
+          <button id="dark-mode-toggle" class="control-button" type="button" aria-pressed="false">
+            다크모드 켜기
+          </button>
+          <button id="auto-scroll-toggle" class="control-button" type="button" aria-pressed="false">
+            자동 스크롤 시작
+          </button>
+        </div>
+        <p id="reader-status" class="reader-status" role="status" aria-live="polite">
+          네이버 웹툰 탭에서 읽기 도구를 사용할 수 있습니다.
+        </p>
+      </section>
+      <section class="history-section" aria-labelledby="history-heading">
+        <div class="history-heading">
+          <h2 id="history-heading">최근 읽은 화</h2>
+          <button id="refresh-history" class="refresh-button" type="button">새로고침</button>
+        </div>
+        <p id="history-status" class="status" role="status" aria-live="polite">기록을 불러오는 중입니다.</p>
+        <ol id="history-list" class="history-list"></ol>
+      </section>
+    </main>
+    <script type="module" src="reader-controls.js"></script>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>
