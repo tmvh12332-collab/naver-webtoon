@@ -4,6 +4,8 @@ let darkModeEnabled = false;
 let scrollSceneIndex = null;
 let activeScroll = null;
 let autoScrollActive = false;
+let autoScrollRunId = 0;
+const SCROLL_DURATIONS_MS = new Set([3000, 5000, 7000]);
 
 const darkModeCss = `
   html[${darkModeAttribute}="true"],
@@ -120,6 +122,7 @@ const findNextScene = () => {
 };
 
 const stopScrollAnimation = () => {
+  autoScrollRunId += 1;
   if (!activeScroll) {
     autoScrollActive = false;
     scrollSceneIndex = null;
@@ -187,6 +190,185 @@ const scrollThroughScene = ({ index, durationMs }) => {
   });
 };
 
+const startAutoScroll = (durationMs) => {
+  if (location.pathname !== "/webtoon/detail") {
+    return { ok: false, error: "episode_page_required" };
+  }
+  if (!SCROLL_DURATIONS_MS.has(durationMs)) {
+    return { ok: false, error: "invalid_scroll_duration" };
+  }
+  if (autoScrollActive) {
+    return { ok: false, error: "auto_scroll_already_active" };
+  }
+
+  const runId = ++autoScrollRunId;
+  autoScrollActive = true;
+  let movedScenes = 0;
+  let reachedEnd = false;
+  console.info("[웹툰 도우미][자동 스크롤] 장면 단위 스크롤 시작", {
+    durationMs,
+    secondsPerScene: durationMs / 1000
+  });
+
+  void (async () => {
+    try {
+      while (runId === autoScrollRunId) {
+        const scene = findNextScene();
+        if (!scene.ok) {
+          throw new Error(scene.error);
+        }
+        if (scene.done) {
+          reachedEnd = true;
+          break;
+        }
+
+        const result = await scrollThroughScene({
+          index: scene.index,
+          durationMs
+        });
+        if (result.stopped) {
+          return;
+        }
+        movedScenes += 1;
+      }
+    } catch (error) {
+      console.error("[웹툰 도우미][자동 스크롤] 실행 중 오류", {
+        message: error.message,
+        movedScenes
+      });
+    } finally {
+      if (runId === autoScrollRunId) {
+        autoScrollActive = false;
+        scrollSceneIndex = null;
+        if (reachedEnd) {
+          console.info("[웹툰 도우미][자동 스크롤] 화의 마지막 장면 도달", {
+            totalScenes: movedScenes
+          });
+        }
+      }
+    }
+  })();
+
+  return { ok: true, autoScrollActive: true, durationMs };
+};
+
+const getReaderSettings = async () => {
+  if (!chrome.storage?.local) {
+    throw new Error("저장소 권한이 없습니다.");
+  }
+
+  const stored = await chrome.storage.local.get("settings");
+  const settings = stored.settings === undefined ? {} : stored.settings;
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new Error("저장된 설정 형식이 올바르지 않습니다.");
+  }
+  return settings;
+};
+
+const saveReaderSettings = async (changes) => {
+  const settings = await getReaderSettings();
+  await chrome.storage.local.set({
+    settings: { ...settings, ...changes }
+  });
+};
+
+let shortcutToastTimeout = 0;
+const showShortcutToast = (message) => {
+  let toast = document.querySelector("#webtoon-helper-shortcut-toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "webtoon-helper-shortcut-toast";
+    toast.setAttribute("role", "status");
+    toast.style.cssText =
+      "position:fixed;z-index:2147483647;top:20px;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:20px;color:#fff;background:#202522;font:600 13px Arial,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.2);pointer-events:none;";
+    document.documentElement.append(toast);
+  }
+
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(shortcutToastTimeout);
+  shortcutToastTimeout = setTimeout(() => {
+    toast.hidden = true;
+  }, 1400);
+};
+
+const handleReaderShortcut = async (event) => {
+  if (
+    event.repeat ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.target?.closest?.("input, textarea, select, [contenteditable='true']")
+  ) {
+    return;
+  }
+
+  const key = event.key.toLowerCase();
+  if (!["s", "d", "[", "]"].includes(key)) {
+    return;
+  }
+  event.preventDefault();
+
+  try {
+    if (key === "s") {
+      if (autoScrollActive) {
+        stopScrollAnimation();
+        console.info("[웹툰 도우미][자동 스크롤] 단축키로 중지");
+        showShortcutToast("자동 스크롤을 멈췄습니다.");
+        return;
+      }
+
+      const settings = await getReaderSettings();
+      const durationMs =
+        settings.scrollSpeed === undefined ? 7000 : Number(settings.scrollSpeed);
+      if (!SCROLL_DURATIONS_MS.has(durationMs)) {
+        throw new Error("저장된 자동 스크롤 속도가 올바르지 않습니다.");
+      }
+      const result = startAutoScroll(durationMs);
+      if (!result.ok) {
+        throw new Error(result.error);
+      }
+      showShortcutToast(`자동 스크롤 시작 · ${durationMs / 1000}초/장면`);
+      return;
+    }
+
+    if (key === "d") {
+      const nextEnabled = !darkModeEnabled;
+      await saveReaderSettings({ darkMode: nextEnabled });
+      applyDarkMode(nextEnabled);
+      showShortcutToast(nextEnabled ? "다크모드를 켰습니다." : "라이트모드로 전환했습니다.");
+      return;
+    }
+
+    const settings = await getReaderSettings();
+    const currentDuration =
+      settings.scrollSpeed === undefined ? 7000 : Number(settings.scrollSpeed);
+    const durations = [...SCROLL_DURATIONS_MS].sort((first, second) => first - second);
+    const currentIndex = durations.indexOf(currentDuration);
+    if (currentIndex === -1) {
+      throw new Error("저장된 자동 스크롤 속도가 올바르지 않습니다.");
+    }
+
+    const nextIndex =
+      key === "]"
+        ? Math.max(0, currentIndex - 1)
+        : Math.min(durations.length - 1, currentIndex + 1);
+    const nextDuration = durations[nextIndex];
+    if (nextDuration !== currentDuration) {
+      await saveReaderSettings({ scrollSpeed: nextDuration });
+    }
+    showShortcutToast(
+      `${autoScrollActive ? "다음 시작 속도" : "스크롤 속도"} · ${nextDuration / 1000}초/장면`
+    );
+  } catch (error) {
+    console.error("[웹툰 도우미][단축키] 동작 실패", {
+      key,
+      message: error.message
+    });
+    showShortcutToast("단축키 동작에 실패했습니다.");
+  }
+};
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "WEBTOON_SET_DARK_MODE") {
     if (typeof message.enabled !== "boolean") {
@@ -211,6 +393,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === "WEBTOON_GET_NEXT_SCENE") {
     sendResponse(findNextScene());
+    return false;
+  }
+
+  if (message?.type === "WEBTOON_START_SCROLL") {
+    const result = startAutoScroll(message.durationMs);
+    sendResponse(result);
     return false;
   }
 
@@ -246,6 +434,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return false;
 });
+
+document.addEventListener("keydown", handleReaderShortcut, true);
 
 if (chrome.storage?.local) {
   chrome.storage.local

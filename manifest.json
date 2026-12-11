@@ -16,7 +16,8 @@
         "https://comic.naver.com/*"
       ],
       "js": [
-        "src/content/reader-controls.js"
+        "src/content/reader-controls.js",
+        "src/content/recommendations.js"
       ],
       "run_at": "document_idle"
     },
@@ -25,7 +26,8 @@
         "https://comic.naver.com/webtoon/detail*"
       ],
       "js": [
-        "src/content/episode-tracker.js"
+        "src/content/episode-tracker.js",
+        "src/content/auto-next-episode.js"
       ],
       "run_at": "document_idle"
     }

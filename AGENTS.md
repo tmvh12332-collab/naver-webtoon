@@ -23,6 +23,8 @@ src/
   content/
     episode-tracker.js
     reader-controls.js
+    auto-next-episode.js
+    recommendations.js
   shared/               # Small helpers shared between extension contexts
 ```
 
@@ -46,8 +48,9 @@ src/
   Chrome release.
 - Use plain JavaScript, HTML, and CSS. Do not add a framework, transpiler,
   bundler, or runtime dependency without an explicit product need.
-- Auto-scroll advances one comic image at a time with the same seven-second
-  animation for every image. It does not inspect image contents.
+- Auto-scroll advances one comic image at a time with a selectable 3-, 5-, or
+  7-second animation per image (default: 7 seconds). It does not inspect image
+  contents.
 - Use extension APIs through the `chrome` namespace and declare each required
   permission and host permission in `manifest.json`.
 - Keep data in `chrome.storage.local` when persistence is introduced. Reading
@@ -83,12 +86,44 @@ src/
 - Clicking the extension toolbar action opens `src/sidepanel/index.html`.
 - The content script records the title, episode, genres, and read time for
   Naver Webtoon episode pages in `chrome.storage.local`; the service worker
-  validates and persists those records.
-- The side panel displays recent reading history and opens a selected episode
-  in a new tab.
-- The side panel toggles persistent dark mode and controls image-by-image
-  auto-scroll with a uniform seven-second duration per image.
-- New-episode notifications and reading statistics are not implemented yet.
+  validates and persists unique `(titleId, episodeNo)` records.
+- The side panel calculates reading counts and a seven-day chart from local
+  history, supports title search, sorting, and favorites, and offers a
+  resume action that restores the latest saved reading position.
+- Reading progress is stored for the latest episode of each title. Favorites
+  and dark-mode/scroll-speed settings are kept in `chrome.storage.local`.
+- The side panel controls dark mode and image-by-image auto-scroll at a
+  selectable 3, 5, or 7 seconds per image (default: 7 seconds). The reader
+  supports `S` to toggle auto-scroll, `D` to toggle dark mode, `]` to speed up,
+  and `[` to slow down.
+- The side panel stores automatic next-episode, free-episode, delay, and
+  completion-notice settings. The content script only considers the episode
+  complete after every comic image has loaded, the final image has been passed,
+  and the page has remained stable at its bottom. Duplicate completion handling
+  is scoped to the current document so a reload can retry after an interrupted
+  attempt. Both automatic-movement
+  switches must be enabled for free episodes (defaults: off, 3-second delay,
+  end notice on). It navigates only when an
+  explicit same-title next-episode link is found in the official title list and
+  the row does not show a paid/preview label. The preview-list disclosure is
+  expanded only to read official status labels. Paid episodes require a
+  confirmation dialog; its action opens the official title list and never
+  clicks a purchase or cookie-use control.
+- Naver's currently observed detail-page `다음화` control is a button without a
+  destination URL. When no verifiable next-episode link/status is present, the
+  extension stays on the current episode and reports why; it does not guess an
+  episode number or treat unknown access status as free.
+- New-episode notifications are not implemented: no verified, supported
+  no-key Webtoon update API is available, and undocumented endpoints must not
+  be treated as stable sources.
+- Recommendations use official, rendered Naver Webtoon catalog and title pages
+  through same-origin frames; no verified public Webtoon catalog API is
+  available. Catalog/metadata parsing is isolated in
+  `src/content/recommendations.js`, and the side panel stores a validated local
+  cache. Read works are excluded and known reading genres influence ranking.
+  “인기 급상승” is shown only when two same-weekday official ranking snapshots
+  can be compared; without a prior snapshot the UI says comparison data is
+  unavailable instead of inventing a ranking.
 
 ## Running in VS Code
 
