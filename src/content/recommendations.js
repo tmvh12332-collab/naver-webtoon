@@ -24,11 +24,20 @@
     DRAMA: "드라마",
     SPORTS: "스포츠"
   };
+  const WEEKDAY_LABELS = {
+    sun: "일",
+    mon: "월",
+    tue: "화",
+    wed: "수",
+    thu: "목",
+    fri: "금",
+    sat: "토"
+  };
   const MAX_ITEMS_PER_FEED = 18;
-  const MAX_METADATA_PER_FEED = 8;
+  const MAX_METADATA_PER_FEED = 12;
   const MAX_HISTORY_METADATA = 6;
   const MAX_READ_IDS = 500;
-  const FRAME_TIMEOUT_MS = 8000;
+  const FRAME_TIMEOUT_MS = 12000;
   const frameRequests = new Map();
 
   const getCurrentWeekday = () => {
@@ -63,7 +72,8 @@
         !["image-comic.pstatic.net", "shared-comic.pstatic.net"].includes(
           url.hostname
         ) ||
-        !url.pathname.includes("/thumbnail/")
+        url.pathname.length <= 1 ||
+        /\/(?:static|icon|badge|logo)\b/i.test(url.pathname)
       ) {
         return null;
       }
@@ -113,10 +123,13 @@
       await loaded;
 
       const frameDocument = frame.contentDocument;
-      if (
-        !frameDocument ||
-        frame.contentWindow?.location.origin !== location.origin
-      ) {
+      let frameOrigin = "";
+      try {
+        frameOrigin = frame.contentWindow?.location.origin || "";
+      } catch {
+        frameOrigin = "";
+      }
+      if (!frameDocument || frameOrigin !== location.origin) {
         throw new Error("official_page_origin_unavailable");
       }
 
@@ -138,6 +151,38 @@
     throw new Error("official_catalog_not_rendered");
   };
 
+  const waitForCatalogImages = async (frameDocument) => {
+    const getTopItems = () =>
+      Array.from(frameDocument.querySelectorAll("li.item")).slice(
+        0,
+        MAX_ITEMS_PER_FEED
+      );
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const topItems = getTopItems();
+      const targetIndex = Math.min(
+        topItems.length - 1,
+        Math.max(0, attempt * 4 + 3)
+      );
+      topItems[targetIndex]?.scrollIntoView?.({ block: "center" });
+      const missingCount = topItems.filter((item) => {
+        const hasThumbnail = Array.from(item.querySelectorAll("img")).some(
+          (candidate) =>
+            [
+              candidate.currentSrc,
+              candidate.getAttribute("src"),
+              candidate.getAttribute("data-src"),
+              candidate.getAttribute("data-lazy-src")
+            ].some((source) => Boolean(getTrustedThumbnail(source)))
+        );
+        return !hasThumbnail;
+      }).length;
+      if (missingCount === 0) {
+        break;
+      }
+      await wait(250);
+    }
+  };
   const getCatalogCards = (items, status) =>
     items
       .map((item) => {
@@ -148,7 +193,9 @@
           titleLinks.find((link) => link.querySelector('[class*="title"]')) ||
           [...titleLinks].reverse().find((link) => link.textContent.trim()) ||
           titleLinks[0];
-        const images = Array.from(item.querySelectorAll("img"));
+        const images = Array.from(
+          item.querySelectorAll('a[href*="/webtoon/list?titleId="] img, img')
+        );
         const image = images.find((candidate) => candidate.alt.trim());
         if (!titleLink?.href) {
           return null;
@@ -237,11 +284,14 @@
         items = Array.from(frameDocument.querySelectorAll("li.item"));
       }
 
+      await waitForCatalogImages(frameDocument);
+      items = Array.from(frameDocument.querySelectorAll("li.item"));
+
       const status = finished
         ? "완결"
         : genreCode
           ? "연재 상태는 작품 페이지에서 확인"
-          : `${weekday}요일 연재`;
+          : `${WEEKDAY_LABELS[weekday] || weekday}요일 연재`;
       return getCatalogCards(items, status);
     });
   };
@@ -273,6 +323,16 @@
       const imageValue = frameDocument.querySelector(
         'meta[property="og:image"]'
       )?.content;
+      const fallbackPoster = Array.from(
+        frameDocument.querySelectorAll("img")
+      )
+        .flatMap((candidate) => [
+          candidate.currentSrc,
+          candidate.getAttribute("src"),
+          candidate.getAttribute("data-src")
+        ])
+        .map(getTrustedThumbnail)
+        .find(Boolean);
       const description = frameDocument.querySelector(
         'meta[property="og:description"]'
       )?.content;
@@ -283,7 +343,7 @@
 
       return {
         title: title.trim(),
-        thumbnail: getTrustedThumbnail(imageValue || ""),
+        thumbnail: getTrustedThumbnail(imageValue || "") || fallbackPoster || null,
         description: (description || "").trim().slice(0, 500),
         genres: normalizeOfficialGenres(bodyStart),
         episodeCount: episodeCountMatch
@@ -404,10 +464,10 @@
       if (Array.isArray(items)) {
         let metadataCount = 0;
         for (const item of items) {
-          if (
-            readTitleIdSet.has(item.titleId) ||
-            metadataCount >= MAX_METADATA_PER_FEED
-          ) {
+          if (readTitleIdSet.has(item.titleId)) {
+            continue;
+          }
+          if (metadataCount >= MAX_METADATA_PER_FEED && item.thumbnail) {
             continue;
           }
           candidateMap.set(item.titleId, item);
@@ -417,10 +477,22 @@
     }
 
     const metadataById = {};
-    await mapWithConcurrency(
-      [...candidateMap.values()],
-      4,
-      async (work) => {
+    const fetchMetadataForWork = async (work) => {
+      try {
+        const metadata = await readWorkMetadata(work.titleId);
+        metadataById[work.titleId] = metadata;
+      } catch (firstError) {
+        if (firstError.message === "official_page_origin_unavailable") {
+          errors.push({
+            source: "work_metadata",
+            titleId: work.titleId,
+            message: firstError.message
+          });
+          console.info(
+            `[웹툰 도우미][추천] 작품 상세 정보 접근 제한으로 목록 정보만 사용 (${work.titleId}: ${firstError.message})`
+          );
+          return;
+        }
         try {
           const metadata = await readWorkMetadata(work.titleId);
           metadataById[work.titleId] = metadata;
@@ -428,14 +500,18 @@
           errors.push({
             source: "work_metadata",
             titleId: work.titleId,
-            message: error.message
+            message: error.message || firstError.message
           });
-          console.warn("[웹툰 도우미][추천] 작품 정보 확인 실패", {
-            titleId: work.titleId,
-            message: error.message
-          });
+          console.info(
+            `[웹툰 도우미][추천] 작품 상세 정보 확인 생략 (${work.titleId}: ${error.message || firstError.message})`
+          );
         }
       }
+    };
+    await mapWithConcurrency(
+      [...candidateMap.values()],
+      3,
+      fetchMetadataForWork
     );
 
     const enrich = (items, genreLabel = "") =>
@@ -550,9 +626,9 @@
     request
       .then((data) => sendResponse({ ok: true, data }))
       .catch((error) => {
-        console.error("[웹툰 도우미][추천] 추천 정보 조회 실패", {
-          message: error.message
-        });
+        console.error(
+          `[웹툰 도우미][추천] 추천 정보 조회 실패: ${error.message}`
+        );
         sendResponse({ ok: false, error: error.message });
       });
     return true;

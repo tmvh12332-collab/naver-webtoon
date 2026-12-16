@@ -59,7 +59,8 @@ const validateEpisodeMessage = (message, sender) => {
         ["image-comic.pstatic.net", "shared-comic.pstatic.net"].includes(
           thumbnailUrl.hostname
         ) &&
-        thumbnailUrl.pathname.includes("/thumbnail/")
+        thumbnailUrl.pathname.length > 1 &&
+        !/\/(?:static|icon|badge|logo)\b/i.test(thumbnailUrl.pathname)
       ) {
         thumbnail = thumbnailUrl.href;
       }

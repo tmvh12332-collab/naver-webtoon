@@ -11,8 +11,8 @@ const episodeEndNoticeToggle = document.querySelector(
 const SCROLL_DURATIONS_MS = new Set([3000, 5000, 7000]);
 const DEFAULT_SCROLL_DURATION_MS = 7000;
 const DEFAULT_NEXT_EPISODE_SETTINGS = {
-  autoNextEpisode: false,
-  autoFreeNextEpisode: false,
+  autoNextEpisode: true,
+  autoFreeNextEpisode: true,
   nextEpisodeDelaySeconds: 3,
   episodeEndNotification: true
 };
@@ -290,8 +290,15 @@ const watchAutoScrollState = (tabId, runId) => {
         autoScrollActive = false;
         autoScrollTabId = null;
         updateReaderButtons();
-        setReaderStatus("자동 스크롤이 끝났습니다.");
-        console.info("[웹툰 도우미][자동 스크롤] 실행 종료 확인", { tabId });
+        setReaderStatus(
+          state.autoScrollPausedByUser
+            ? "직접 스크롤해서 일시정지했습니다. 버튼이나 S 키로 다시 시작하세요."
+            : "자동 스크롤이 끝났습니다."
+        );
+        console.info("[웹툰 도우미][자동 스크롤] 실행 종료 확인", {
+          tabId,
+          pausedByUser: state.autoScrollPausedByUser === true
+        });
       }
     } catch (error) {
       const message = getErrorMessage(error);
@@ -445,7 +452,9 @@ const synchronizeReaderControls = () => {
         state.episodePage
           ? state.autoScrollActive
             ? `자동 스크롤 중 · ${savedDuration / 1000}초/장면 · S 키로 정지`
-            : "읽기 도구를 사용할 수 있습니다."
+            : state.autoScrollPausedByUser
+              ? "직접 스크롤해서 일시정지했습니다. 버튼이나 S 키로 다시 시작하세요."
+              : "읽기 도구를 사용할 수 있습니다."
           : "자동 스크롤은 화 페이지에서 사용할 수 없습니다."
       );
       if (state.autoScrollActive) {
@@ -476,7 +485,17 @@ const synchronizeReaderControls = () => {
       );
       if (message !== lastSynchronizationError) {
         lastSynchronizationError = message;
-        console.warn(`[웹툰 도우미][읽기 도구] 페이지 상태 확인 불가: ${message}`);
+        const isExpectedInactiveState =
+          needsPageReload || message.includes("네이버 웹툰 탭을 선택해 주세요");
+        if (isExpectedInactiveState) {
+          console.info(
+            `[웹툰 도우미][읽기 도구] 페이지 상태 대기: ${message}`
+          );
+        } else {
+          console.warn(
+            `[웹툰 도우미][읽기 도구] 페이지 상태 확인 불가: ${message}`
+          );
+        }
       }
     }
   })().finally(() => {

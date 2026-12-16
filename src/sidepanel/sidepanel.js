@@ -125,7 +125,8 @@ const isTrustedThumbnail = (value) => {
       ["image-comic.pstatic.net", "shared-comic.pstatic.net"].includes(
         url.hostname
       ) &&
-      url.pathname.includes("/thumbnail/")
+      url.pathname.length > 1 &&
+      !/\/(?:static|icon|badge|logo)\b/i.test(url.pathname)
     );
   } catch {
     return false;
@@ -610,7 +611,15 @@ const normalizeRecommendationItem = (item) => {
           ? item.description.trim().slice(0, 500)
           : "",
       status:
-        typeof item.status === "string" ? item.status.trim().slice(0, 50) : "",
+        typeof item.status === "string"
+          ? item.status
+              .trim()
+              .replace(
+                /^(sun|mon|tue|wed|thu|fri|sat)요일/,
+                (_, code) => `${WEEKDAY_LABELS[code]}요일`
+              )
+              .slice(0, 50)
+          : "",
       episodeCount:
         Number.isSafeInteger(item.episodeCount) && item.episodeCount >= 0
           ? item.episodeCount
@@ -1177,6 +1186,38 @@ const getRecommendationSnapshot = (items, weekday, fetchedAt) => ({
   titleIds: items.map((item) => item.titleId).slice(0, 18)
 });
 
+const getCandidateWebtoonTabs = async () => {
+  const candidates = [];
+  const seenIds = new Set();
+  const addIfWebtoon = (tab) => {
+    if (!tab?.id || typeof tab.url !== "string" || seenIds.has(tab.id)) {
+      return;
+    }
+    try {
+      if (new URL(tab.url).origin === "https://comic.naver.com") {
+        seenIds.add(tab.id);
+        candidates.push(tab);
+      }
+    } catch {
+      // Ignore non-HTTP URLs.
+    }
+  };
+
+  const [activeTab] = await chrome.tabs.query({
+    active: true,
+    lastFocusedWindow: true
+  });
+  addIfWebtoon(activeTab);
+
+  const webtoonTabs = await chrome.tabs.query({
+    url: "https://comic.naver.com/*"
+  });
+  for (const tab of webtoonTabs) {
+    addIfWebtoon(tab);
+  }
+  return candidates;
+};
+
 const refreshRecommendations = async () => {
   if (recommendationState.loading) {
     recommendationState.pendingRefresh = true;
@@ -1190,21 +1231,8 @@ const refreshRecommendations = async () => {
   renderRecommendationSections();
 
   try {
-    const [activeTab] = await chrome.tabs.query({
-      active: true,
-      lastFocusedWindow: true
-    });
-    if (!activeTab?.id || typeof activeTab.url !== "string") {
-      throw new Error("active_naver_webtoon_tab_required");
-    }
-
-    let activeUrl;
-    try {
-      activeUrl = new URL(activeTab.url);
-    } catch {
-      throw new Error("active_naver_webtoon_tab_required");
-    }
-    if (activeUrl.origin !== "https://comic.naver.com") {
+    const candidateTabs = await getCandidateWebtoonTabs();
+    if (candidateTabs.length === 0) {
       throw new Error("active_naver_webtoon_tab_required");
     }
 
@@ -1243,31 +1271,42 @@ const refreshRecommendations = async () => {
           : recommendationState.selectedGenre,
       readCount: readTitleIds.length
     });
-    let response;
-    try {
-      response = await chrome.tabs.sendMessage(activeTab.id, {
-        type: "WEBTOON_GET_RECOMMENDATIONS",
-        weekday: recommendationState.weekday,
-        genreCode:
-          recommendationState.selectedGenre === "ALL"
-            ? null
-            : recommendationState.selectedGenre,
-        includeToday: true,
-        includeWeekday: true,
-        includeFinished: true,
-        includeGenre: recommendationState.selectedGenre !== "ALL",
-        readTitleIds,
-        historyTitleIds: historyTitleIdsNeedingMetadata
-      });
-    } catch (error) {
-      if (
-        /receiving end does not exist|could not establish connection/i.test(
-          error.message
-        )
-      ) {
-        throw new Error("recommendation_content_script_unavailable");
+    const requestPayload = {
+      type: "WEBTOON_GET_RECOMMENDATIONS",
+      weekday: recommendationState.weekday,
+      genreCode:
+        recommendationState.selectedGenre === "ALL"
+          ? null
+          : recommendationState.selectedGenre,
+      includeToday: true,
+      includeWeekday: true,
+      includeFinished: true,
+      includeGenre: recommendationState.selectedGenre !== "ALL",
+      readTitleIds,
+      historyTitleIds: historyTitleIdsNeedingMetadata
+    };
+    let response = null;
+    let lastConnectionError = null;
+    for (const tab of candidateTabs) {
+      try {
+        response = await chrome.tabs.sendMessage(tab.id, requestPayload);
+        if (response) {
+          break;
+        }
+      } catch (error) {
+        if (
+          /receiving end does not exist|could not establish connection/i.test(
+            error.message
+          )
+        ) {
+          lastConnectionError = error;
+          continue;
+        }
+        throw error;
       }
-      throw error;
+    }
+    if (!response && lastConnectionError) {
+      throw new Error("recommendation_content_script_unavailable");
     }
     if (!response?.ok || !response.data) {
       throw new Error(response?.error || "recommendation_content_script_unavailable");
@@ -1425,10 +1464,18 @@ const refreshRecommendations = async () => {
       messages[error.message] ||
       "추천 정보를 불러오지 못했습니다. 네이버 웹툰 페이지와 연결을 확인해 주세요.";
     renderRecommendationSections();
-    console.error("[웹툰 도우미][추천] 공개 목록 갱신 실패", {
-      message: error.message,
-      hasCachedData: Boolean(recommendationState.cache)
-    });
+    const isExpectedTabState =
+      error.message === "active_naver_webtoon_tab_required" ||
+      error.message === "recommendation_content_script_unavailable";
+    if (isExpectedTabState) {
+      console.info(
+        `[웹툰 도우미][추천] 공개 목록 갱신 대기: ${error.message}`
+      );
+    } else {
+      console.error(
+        `[웹툰 도우미][추천] 공개 목록 갱신 실패: ${error.message}`
+      );
+    }
   } finally {
     recommendationState.loading = false;
     recommendationsRefreshButton.disabled = false;

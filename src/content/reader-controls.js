@@ -4,6 +4,7 @@ let darkModeEnabled = false;
 let scrollSceneIndex = null;
 let activeScroll = null;
 let autoScrollActive = false;
+let autoScrollPausedByUser = false;
 let autoScrollRunId = 0;
 const SCROLL_DURATIONS_MS = new Set([3000, 5000, 7000]);
 
@@ -123,6 +124,7 @@ const findNextScene = () => {
 
 const stopScrollAnimation = () => {
   autoScrollRunId += 1;
+  autoScrollPausedByUser = false;
   if (!activeScroll) {
     autoScrollActive = false;
     scrollSceneIndex = null;
@@ -203,6 +205,7 @@ const startAutoScroll = (durationMs) => {
 
   const runId = ++autoScrollRunId;
   autoScrollActive = true;
+  autoScrollPausedByUser = false;
   let movedScenes = 0;
   let reachedEnd = false;
   console.info("[웹툰 도우미][자동 스크롤] 장면 단위 스크롤 시작", {
@@ -290,6 +293,81 @@ const showShortcutToast = (message) => {
   shortcutToastTimeout = setTimeout(() => {
     toast.hidden = true;
   }, 1400);
+};
+
+const USER_SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " "
+]);
+
+// 자동 스크롤은 window.scrollTo로 움직이므로 scroll 이벤트로는 사용자 조작과
+// 구분할 수 없다. 그래서 사용자 입력(휠, 키보드, 스크롤바, 터치)을 직접 감지한다.
+const pauseAutoScrollByUser = (source) => {
+  if (!autoScrollActive) {
+    return;
+  }
+
+  stopScrollAnimation();
+  autoScrollPausedByUser = true;
+  console.info("[웹툰 도우미][자동 스크롤] 사용자 스크롤 감지로 일시정지", {
+    source
+  });
+  showShortcutToast(
+    "직접 스크롤해서 자동 스크롤을 일시정지했습니다. S 키로 다시 시작하세요."
+  );
+};
+
+const handleUserWheel = (event) => {
+  if (event.ctrlKey || event.deltaY === 0) {
+    return;
+  }
+  pauseAutoScrollByUser("wheel");
+};
+
+const handleUserScrollKey = (event) => {
+  if (
+    !autoScrollActive ||
+    event.altKey ||
+    event.metaKey ||
+    event.isComposing ||
+    !USER_SCROLL_KEYS.has(event.key) ||
+    event.target?.closest?.(
+      "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']"
+    ) ||
+    (event.key === " " &&
+      event.target?.closest?.("button, a, summary, [role='button']"))
+  ) {
+    return;
+  }
+  pauseAutoScrollByUser("keyboard");
+};
+
+const handleUserMouseDown = (event) => {
+  if (!autoScrollActive) {
+    return;
+  }
+
+  const root = document.documentElement;
+  if (
+    event.button === 0 &&
+    event.target === root &&
+    event.clientX >= root.clientWidth
+  ) {
+    pauseAutoScrollByUser("scrollbar");
+    return;
+  }
+  if (event.button === 1 && !event.target?.closest?.("a")) {
+    pauseAutoScrollByUser("middle_click");
+  }
+};
+
+const handleUserTouchMove = () => {
+  pauseAutoScrollByUser("touch");
 };
 
 const handleReaderShortcut = async (event) => {
@@ -386,6 +464,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ok: true,
       darkModeEnabled,
       autoScrollActive,
+      autoScrollPausedByUser,
       episodePage: location.pathname === "/webtoon/detail"
     });
     return false;
@@ -436,6 +515,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 document.addEventListener("keydown", handleReaderShortcut, true);
+document.addEventListener("keydown", handleUserScrollKey, true);
+document.addEventListener("mousedown", handleUserMouseDown, true);
+window.addEventListener("wheel", handleUserWheel, {
+  capture: true,
+  passive: true
+});
+window.addEventListener("touchmove", handleUserTouchMove, {
+  capture: true,
+  passive: true
+});
 
 if (chrome.storage?.local) {
   chrome.storage.local

@@ -25,6 +25,7 @@ src/
     reader-controls.js
     auto-next-episode.js
     recommendations.js
+    resume-button.js
   shared/               # Small helpers shared between extension contexts
 ```
 
@@ -94,25 +95,46 @@ src/
   and dark-mode/scroll-speed settings are kept in `chrome.storage.local`.
 - The side panel controls dark mode and image-by-image auto-scroll at a
   selectable 3, 5, or 7 seconds per image (default: 7 seconds). The reader
-  supports `S` to toggle auto-scroll, `D` to toggle dark mode, `]` to speed up,
-  and `[` to slow down.
+  supports `S` to toggle auto-scroll, `N` / `P` to move to a verified next /
+  previous episode,
+  `D` to toggle dark mode, `]` to speed up, and `[` to slow down.
+- Auto-scroll pauses when the user scrolls manually (mouse wheel, scroll keys
+  such as arrows/PageUp/PageDown/Home/End/Space, scrollbar drag, middle-click,
+  or touch). Input events are used instead of `scroll` events because the
+  auto-scroll itself moves the page with `window.scrollTo`. After a pause,
+  `S` or the side panel button resumes from the scene at the current viewport
+  position; the content script reports `autoScrollPausedByUser` so the side
+  panel can show a pause message instead of an end-of-scroll message.
 - The side panel stores automatic next-episode, free-episode, delay, and
-  completion-notice settings. The content script only considers the episode
-  complete after every comic image has loaded, the final image has been passed,
-  and the page has remained stable at its bottom. Duplicate completion handling
-  is scoped to the current document so a reload can retry after an interrupted
-  attempt. Both automatic-movement
-  switches must be enabled for free episodes (defaults: off, 3-second delay,
-  end notice on). It navigates only when an
-  explicit same-title next-episode link is found in the official title list and
-  the row does not show a paid/preview label. The preview-list disclosure is
-  expanded only to read official status labels. Paid episodes require a
-  confirmation dialog; its action opens the official title list and never
-  clicks a purchase or cookie-use control.
+  completion-notice settings. The content scripts run across `comic.naver.com/*`
+  to handle SPA navigation between episodes, and only consider an episode
+  complete after every comic image has loaded and the final image has been
+  passed or the page bottom is reached stably. Duplicate completion handling
+  is scoped to the current episode route so reloads or route changes work
+  cleanly. Both automatic-movement switches default to on (3-second delay,
+  end notice on) and must be enabled for free episodes. It navigates only when
+  an explicit same-title next-episode link is found in the official title list
+  (including across paginated pages) and the row does not show a paid/preview
+  label. The preview-list disclosure is expanded only to read official status
+  labels. Paid episodes require a confirmation dialog; its action opens the
+  official title list and never clicks a purchase or cookie-use control.
 - Naver's currently observed detail-page `다음화` control is a button without a
   destination URL. When no verifiable next-episode link/status is present, the
-  extension stays on the current episode and reports why; it does not guess an
-  episode number or treat unknown access status as free.
+  automatic end-of-episode flow stays on the current episode and reports why.
+  The `N` shortcut offers the official episode list when access status is
+  unknown; it does not guess an episode number or trigger cookie use/payment.
+  The `P` shortcut reuses the same verification path with `episodeNo - 1`: it
+  reports that no previous episode exists on episode 1 or when the official
+  `이전화` button is disabled, and otherwise only navigates when the official
+  list verifies a free previous episode.
+- On a title list page (`/webtoon/list?titleId=...`), `resume-button.js` shows
+  an "이어보기" button next to the official "첫 화 보기" link (found by its text, not
+  by hashed class names) when `titles[titleId].lastReadNo` exists. It opens the
+  last read episode with the `#webtoon-helper-resume` marker so
+  `episode-tracker.js` restores the saved position. If the official link is not
+  found within a few seconds, it falls back to a fixed bottom-right button
+  rendered in a closed shadow root, so host-page markup changes never break the
+  page.
 - New-episode notifications are not implemented: no verified, supported
   no-key Webtoon update API is available, and undocumented endpoints must not
   be treated as stable sources.
